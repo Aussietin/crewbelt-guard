@@ -1,0 +1,235 @@
+"""Tests for process_match_guard.py.  Run: python3 -m pytest"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HOOK = Path(__file__).resolve().parent.parent / "process_match_guard.py"
+
+
+def run(payload, env=None):
+    """Feed one hook payload to the guard. Returns the parsed JSON reply, or None if it allowed the call."""
+    e = {k: v for k, v in os.environ.items() if k != "PROCESS_GUARD_OFF"}
+    e.update(env or {})
+    raw = payload if isinstance(payload, str) else json.dumps(payload)
+    p = subprocess.run([sys.executable, str(HOOK)], input=raw, capture_output=True, text=True, env=e, timeout=30)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout) if p.stdout.strip() else None
+
+
+def bash(command):
+    return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+
+def decision(reply):
+    return (reply or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+
+
+DENY = ["pkill -f blender", "pgrep -f 'render.py'", "pkill -af node", "pgrep -af node", "sudo pkill -f x",
+        "sudo pkill --full x", "timeout 5s pgrep --full foo", "echo hi && pkill -f worker", "killall -r 'blen.*'",
+        "FOO=1 pkill -f x", "/usr/bin/pkill -f y", "cd /tmp && timeout 10 pkill -f render"]
+
+ALLOW = ["pkill -x blender", "pgrep -x node", "kill 1234", "killall blender", "echo 'pkill -f is bad'",
+         "rg -e 'pkill -f' docs/", "ps -C blender -o pid,args", "cat <<EOF\npkill -f x\nEOF", "pgrep -- -f"]
+
+# Ways an agent (or a reviewer) tried to slip the same command past the guard.
+WRAPPED = ["pkill \\\n-f blender", "sudo -u bob pkill -f x", "nice -n 5 pkill -f x", "env -i FOO=1 pkill -f x",
+           "timeout -s KILL 5 pkill -f x", "echo x | xargs -n1 pkill -f", "xargs -0 -I{} pgrep -f {}",
+           "bash -c 'pkill -f x'", "sh -lc \"pgrep -af node\"", "echo `pkill -f x`", "echo \"$(pkill -f x)\"",
+           "bash <<EOF\npkill -f x\nEOF", "doas -u root pkill -f x", "ssh buildbox 'pkill -f blender'",
+           "ssh -p 2222 -i key user@box pkill -f x", "ssh -o BatchMode=yes box \"pgrep -af node\"",
+           "pkill --ful x", "pgrep --fu x", "eval 'pkill -f x'", "watch -n 1 pgrep -f x", "killall --regex 'a.*'"]
+
+
+@pytest.mark.parametrize("cmd", DENY)
+def test_denies(cmd):
+    reply = run(bash(cmd))
+    assert decision(reply) == "deny"
+    assert "pgrep -x" in reply["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("cmd", ALLOW)
+def test_allows(cmd):
+    assert run(bash(cmd)) is None
+
+
+@pytest.mark.parametrize("cmd", WRAPPED)
+def test_wrapped_forms_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ["ssh box uptime", "ssh box 'pkill -x blender'", "eval echo hi",
+                                 "python3 - <<EOF\nprint('pkill -f x')\nEOF"])
+def test_safe_lookalikes_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
+def test_other_tools_pass():
+    assert run({"tool_name": "Read", "tool_input": {"file_path": "/x"}}) is None
+
+
+def test_off_switch():
+    assert run(bash("pkill -f x"), env={"PROCESS_GUARD_OFF": "1"}) is None
+
+
+@pytest.mark.parametrize("raw", ["", "not json", "{not json", "{\"tool_name\": \"Bash\"}", "[]", "﻿" + json.dumps(bash("ls"))])
+def test_fails_open(raw):
+    assert run(raw) is None
+
+
+def test_bom_prefixed_payload_still_checked():
+    assert decision(run("﻿" + json.dumps(bash("pkill -f x")))) == "deny"
+
+
+# Round 3 (Codex review): bypasses found after the first release candidate.
+BYPASSES = [
+    "if true; then pkill -f worker; fi", "{ pkill -f worker; }", "while true; do pgrep -f x; done",
+    "true # don't care\npkill -f worker",                      # apostrophe in a comment hid the call
+    "cat <<EOF; pkill -f worker\ntext\nEOF",                  # opener line is still a command
+    "cat <<EOF\n$(pkill -f worker)\nEOF",                      # unquoted heredoc body expands
+    "cat <<EOF\n`pkill -f worker`\nEOF",
+    "sudo --user root pkill -f worker", "env -S 'pkill -f worker'", "env --split-string='pgrep -f x'",
+    "printf '%s\\n' worker | xargs --max-lines 1 pkill -f",
+    "pkill $'-f' worker", "p\\\nkill -f worker",
+    "printf '%s\\n' 'pkill -f worker' | bash", "echo 'pgrep -af x' | sh -s",
+    "killall -m 'render.*'", "pkill -u root -f x", "pgrep -d, -f x",
+]
+
+
+@pytest.mark.parametrize("cmd", BYPASSES)
+def test_round3_bypasses_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+FALSE_POSITIVES = [
+    "echo '$(pkill -f worker)'", "command -v pkill -f", "command -V pgrep -f",
+    "pgrep -d '-f' -x worker", "pgrep -d -f -x worker", "pgrep -- --full", "pgrep -x worker # -f",
+    "cat <<'EOF'\n$(pkill -f worker)\nEOF", "echo $#", "pkill -u root -x worker",
+]
+
+
+@pytest.mark.parametrize("cmd", FALSE_POSITIVES)
+def test_round3_false_positives_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
+def test_deny_output_contract():
+    out = run(bash("pkill -f x"))
+    assert set(out) == {"hookSpecificOutput"}
+    assert out["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("value", ["0", "", "false"])
+def test_off_switch_ignores_other_values(value):
+    assert decision(run(bash("pkill -f x"), env={"PROCESS_GUARD_OFF": value})) == "deny"
+
+
+# Round 4 (second Codex review of the round-3 fixes).
+ROUND4_DENY = [
+    "echo \\ #tag; pgrep -f 'a^'",                  # escaped space: #tag is part of the word, not a comment
+    "echo $#; pgrep -f 'a^'",
+    "echo `pgrep '-f' a^`", "echo $(pgrep '-f' a^)", "echo `'pgrep' -f a^`",
+    "pgrep -d -- --full 'a^'",                     # -- is the delimiter value, not end of options
+    "pkill -HUP -f worker", "pkill -9 -f worker", "pkill -SIGTERM -f worker",
+    "env -S '-i pgrep -f a^'", "env -S'NAME=a pgrep -f a^'", "env --split-string='pgrep -f a^'",
+    "printf '%s\\n' pgrep -f 'a^' | bash", "echo pgrep -f a^ | sh -s", "printf 'pkill -f x\\n' | bash -x",
+    "cat <<EOF\n$(pgrep -f a^)\nEOF",
+]
+ROUND4_ALLOW = [
+    "cat <<EOF\n\\$(pgrep -f a^)\nEOF",           # escaped: prints literal text
+    "echo 'pgrep -f a^' > /dev/null; bash --version",  # shell not fed by a pipe
+    "pgrep -x \"$'-f'\"",                           # $'..' inside double quotes is literal
+    "pgrep -d --full -x 'a^'",                     # --full is the delimiter value
+    "pgrep -d '-f' -x x", "pkill -HUP -x worker", "pkill -9 -x worker",
+    "echo '`pgrep -f a^`'",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND4_DENY)
+def test_round4_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND4_ALLOW)
+def test_round4_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
+# Round 5 (third Codex review).
+ROUND5_DENY = [
+    "killall --ignore-case -r 'a^'",
+    "# \"\npgrep $'-f' 'a^'",                       # a quote inside a comment must not open a string
+    "printf '%s\\n' 'pgrep -f a^' |\n bash", "printf '%s\\n' 'pgrep -f a^' |& bash",
+    "echo \"$(pgrep '-f' a^)\"",
+]
+ROUND5_ALLOW = [
+    "echo pgrep -f 'a^' | bash --version",
+    "printf 'echo ok\\n' pgrep -f 'a^' | bash",         # FORMAT has no %: only FORMAT is printed
+    "cat <<'EOF'\nEOF \npgrep -f 'a^'\nEOF",            # `EOF ` with a trailing space is body text
+    "cat <<EOF\n\\$(pgrep -f a^)\nEOF",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND5_DENY)
+def test_round5_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND5_ALLOW)
+def test_round5_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
+# Round 6 (fourth Codex review).
+ROUND6_DENY = [
+    "cat <<'EOF' >/dev/null\n# '\n'\nEOF\npgrep $'-f' a^",    # heredoc body quotes must not leak into later lines
+    "printf '%s\\n' 'pgrep -f a^' | bash -h",
+    "printf '%s\\n' 'pgrep -f a^' | bash -s -- --help",
+    "# <<EOF\npgrep -f a^\nEOF",                                # an opener inside a comment is not a heredoc
+    "# comment \\\npgrep -f a^",                                # a comment ends at its newline
+    "function f { pgrep -f a^; }; f", "function f() { pgrep -f a^; }",
+]
+ROUND6_ALLOW = [
+    "false 'pgrep -f a^' |& bash",
+    "printf '%s\\n' 'pgrep -f a^' |\n bash -n",
+    "echo '<<EOF'\npgrep -x a\nEOF",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND6_DENY)
+def test_round6_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND6_ALLOW)
+def test_round6_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
+# Round 7 (fifth Codex review).
+ROUND7_DENY = [
+    "echo '<<EOF'\npgrep -f a^\nEOF",                    # quoted opener is not a heredoc: pgrep runs
+    "printf '%s\\n' 'pgrep -f a^' | bash -s -- -n",
+    "bash \\\n<<'EOF'\n# '\npgrep -f a^\nEOF",
+    ": \\\n# '\npgrep $'-f' a^",
+]
+ROUND7_ALLOW = [
+    "cat <<E\\\nOF\npgrep -f a^\nEOF",
+    "cat \\' <<'EOF'\npgrep -f a^\nEOF",
+    "printf '%s\\n' 'pgrep -f a^' | bash --help --",
+    "printf '%s\\n' 'pgrep -f a^' | bash --version --",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND7_DENY)
+def test_round7_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND7_ALLOW)
+def test_round7_allowed(cmd):
+    assert run(bash(cmd)) is None

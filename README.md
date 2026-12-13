@@ -1,0 +1,129 @@
+# crewbelt-guard
+
+**Stop your AI coding agents from killing each other's jobs.**
+
+A one-file Claude Code hook that blocks `pkill -f`, `pgrep -f` and `killall -r` before they run,
+and tells the agent the safe command to use instead. Python 3.9+, standard library only, MIT.
+
+## The problem
+
+Two Claude Code agents shared one build machine. One ran `pkill -f blender` to stop *its* render
+and killed the other agent's render as well.
+
+`-f` matches the whole command line of every process on the box, so it hits other agents' jobs.
+It also hits the agent's own shell: Claude Code runs each command as `bash -c '<your command>'`,
+so `pkill -f blender` matches that shell too. The agent kills itself mid-command (exit 144), or
+`pgrep -f` counts itself and reports a process that isn't there.
+
+A line in CLAUDE.md didn't stop it. Agents forget rules under pressure. A hook does stop it,
+because it runs before the command does.
+
+## What the agent sees
+
+```text
+$ pkill -f blender
+process-match-guard: pkill -f blocked. Full-command-line matching also matches other agents'
+processes and this tool's own `bash -c` shell. Match by exact process name or PID instead:
+`pgrep -x NAME`, `ps -C NAME -o pid,args`, then `kill PID` for the PID you started.
+```
+
+The agent reads the reason, retries with `pgrep -x` or a PID, and carries on. You aren't asked
+anything.
+
+## What it blocks
+
+| Blocked | Use instead |
+|---|---|
+| `pkill -f PATTERN`, `pgrep -f`, `pkill -af`, `--full` (and `--ful`, `--fu`) | `pgrep -x NAME`, `ps -C NAME -o pid,args`, then `kill PID` |
+| `killall -r REGEX`, `killall --regex` (and `-m`, the macOS spelling) | `kill PID` for a process you started. `killall NAME` still kills every process of that name, other agents' too |
+
+It still catches them inside `sudo`, `nice`, `timeout`, `env`, `xargs`, `watch`, `eval`,
+`bash -c '...'`, `$(...)`, backticks, `bash <<EOF` heredocs, `if`/`then`/`do` blocks, `printf ... | bash`, line continuations and
+`ssh host '...'`.
+
+It allows text that only mentions them: `echo 'pkill -f'`, `rg 'pkill -f' docs/`, and heredoc
+bodies fed to anything other than a shell. In an unquoted heredoc, bash does run `$(...)` and
+backticks, so the guard checks those; `\$(...)` and quoted `<<'EOF'` bodies are plain text.
+
+If the hook's input is malformed or the command can't be parsed (for example an unbalanced quote), it allows the call and leaves it to Claude Code's normal permission handling. A wrong path to the script is different: Python exits 2, which Claude Code treats as a block, so check the path in step 3.
+Set `PROCESS_GUARD_OFF=1` to turn it off (only the exact value `1`).
+
+## Known limits
+
+This is a seatbelt against an agent's honest mistakes, not a security boundary. It parses shell with
+a small hand-written scanner, and bash has more corners than that. Known gaps, found in review and
+not fixed:
+
+- Heredoc bodies that contain backslash-newline or a lone quote, mixed with a later line
+  continuation (for example a quoted `<<'EOF'` body ending in `\`).
+- `bash --init-file ... -s` and `bash -s -- operand` fed by a pipe: the piped script isn't scanned.
+- Scripts the agent writes to a file and runs later, and shell functions defined in earlier calls.
+
+If you need a hard guarantee, run the agent as a user that can only signal its own processes.
+
+## Install (2 minutes)
+
+**1. Download the hook** somewhere stable:
+
+```bash
+mkdir -p ~/.claude/hooks
+curl -fsSL https://raw.githubusercontent.com/Aussietin/crewbelt-guard/main/process_match_guard.py \
+  -o ~/.claude/hooks/process_match_guard.py
+```
+
+Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 460 lines.
+
+**2. Add the hook** to `~/.claude/settings.json` (merge with any `hooks` block you already have):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "python3 ~/.claude/hooks/process_match_guard.py", "timeout": 10}
+        ]
+      }
+    ]
+  }
+}
+```
+
+On Windows, use `python` and a full path with forward slashes, for example
+`python C:/Users/YOU/.claude/hooks/process_match_guard.py`.
+
+**3. Check it works.** Restart Claude Code, run `/hooks` to see it listed, then ask the agent to
+run `pgrep -f sleep`. It should be blocked with the alternative. (Use `pgrep`, not `pkill`: if the hook isn't registered, `pgrep` only lists processes.)
+
+## Tests
+
+```bash
+python3 -m pip install pytest
+python3 -m pytest
+```
+
+138 tests, including every bypass found in seven rounds of review.
+
+## Want the rest?
+
+This guard is the free sample of **Crewbelt**, a kit for one person running several AI coding
+agents in parallel. The full kit adds:
+
+- **Send gate:** nothing reaches another person (email, chat, calendar invites, PR comments) until
+  you type `send <phrase>`.
+- **More guards:** private files, recursive searches, merges that publish, long calls.
+- **Handoff baton:** async notes between agents and sessions.
+- **Rule templates and a review method:** CLAUDE.md rules with the reason for each, and review
+  rounds that converge.
+
+[Get Crewbelt (US$39)](https://sparkwirelab.itch.io/crewbelt)
+
+## How it was made
+
+Written with Claude Code, then reviewed and tested by me. Every rule in Crewbelt came from a real
+mistake or near miss in a setup I run every day.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
