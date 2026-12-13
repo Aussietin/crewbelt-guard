@@ -462,7 +462,8 @@ def violation(tool: str, command: str):
 
 def main() -> int:
     try:
-        raw = sys.stdin.read().lstrip("\ufeff")
+        # Read bytes: on Windows sys.stdin decodes as cp1252, which turns a UTF-8 BOM into "\u00ef\u00bb\u00bf".
+        raw = sys.stdin.buffer.read().decode("utf-8", "replace").lstrip("\ufeff")
         data = json.loads(raw) if raw.strip() else {}
         kind = violation(data.get("tool_name", ""), str((data.get("tool_input") or {}).get("command", "")))
     except Exception:

@@ -15,7 +15,8 @@ def run(payload, env=None):
     e = {k: v for k, v in os.environ.items() if k != "PROCESS_GUARD_OFF"}
     e.update(env or {})
     raw = payload if isinstance(payload, str) else json.dumps(payload)
-    p = subprocess.run([sys.executable, str(HOOK)], input=raw, capture_output=True, text=True, env=e, timeout=30)
+    p = subprocess.run([sys.executable, str(HOOK)], input=raw, capture_output=True, text=True,
+                       encoding="utf-8", env=e, timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout) if p.stdout.strip() else None
 
