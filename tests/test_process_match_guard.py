@@ -509,6 +509,55 @@ def test_many_substitutions_stay_fast():
     assert time.time() - start < 2
 
 
+ROUND12_DENY = [
+    "echo foo | xargs -rI {} pgrep -f {}",             # option clusters ending in a valued letter
+    "echo foo | xargs -0rI {} pgrep -f {}",
+    "echo foo | xargs -rn 1 pgrep -f",
+    "timeout -vs KILL 5 pgrep -f foo",
+    "sudo -Hu bob pgrep -f foo",
+    "sudo -Hu root bash -c 'pgrep -f foo'",
+    "env -iu FOO pgrep -f foo",
+    "strace -fo out.txt pgrep -f foo",
+    "timeout inf pgrep -f foo",                         # any timeout duration
+    "timeout 1e1 pgrep -f foo",
+    "echo 'pgrep -f foo' | (\nbash\n)",                 # a pipe into a multi-line subshell
+    "echo 'pgrep -f foo' | (\n  cd .\n  bash\n)",
+    "echo 'pgrep -f foo' | ( (bash) )",
+    "runuser -u bob -- pgrep -f foo",                   # more wrappers
+    "pkexec pgrep -f foo",
+    "toybox pgrep -f foo",
+    "rbash -c 'pgrep -f foo'",
+    "numactl --physcpubind 0 pgrep -f foo",
+    "pgrep -$(echo f) foo",                             # a substitution glued to the dash
+    "pgrep -`echo f` foo",
+    "pgrep${IFS}-f${IFS}foo",
+    "mapfile -C 'pgrep -f foo' -c 1 <<< x",
+    "tmux new -d " * 150,                               # too slow to check: blocked, not let through
+]
+
+ROUND12_ALLOW = [
+    "echo 'pkill -f is bad' > notes.txt; (echo ls | sh)",
+    "echo 'pkill -f is bad' > notes.txt && (echo ls | sh)",
+    "grep -n 'pkill -f' a.sh; (cd . && echo ls | bash)",
+    'echo "pkill${IFS}-f"',
+    "mapfile -t lines < file.txt",
+    "timeout 5 make test",
+    "sudo -Hu bob ls",
+    "echo x | xargs -rI {} echo {}",
+    "stdbuf -oL make",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND12_DENY)
+def test_round12_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND12_ALLOW)
+def test_round12_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
 def _module():
     import importlib.util
     spec = importlib.util.spec_from_file_location("process_match_guard", HOOK)
@@ -518,7 +567,8 @@ def _module():
 
 
 @pytest.mark.parametrize("cmd", ALLOW + ROUND7_ALLOW + ROUND8_ALLOW + ROUND9_ALLOW
-                         + ROUND10_ALLOW + ROUND11_ALLOW)
+                         + ROUND10_ALLOW + ROUND11_ALLOW
+                         + ROUND12_ALLOW)
 def test_allowed_without_parser_error(cmd):
     """The hook fails open, so an allow test alone can't tell a clean parse from a crash."""
     assert _module().violation("Bash", cmd) is None

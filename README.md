@@ -38,7 +38,7 @@ anything.
 | `killall -r REGEX`, `killall --regex` (and `-m`, the macOS spelling) | `kill PID` for a process you started. `killall NAME` still kills every process of that name, other agents' too |
 
 It still catches them inside `sudo`, `nice`, `timeout`, `env`, `xargs`, `watch`, `parallel`,
-`flock`, `setsid`, `systemd-run`, `strace`, `unshare`, `find -exec`, `su -c`, `tmux` and `screen`,
+`flock`, `setsid`, `systemd-run`, `strace`, `unshare`, `runuser`, `pkexec`, `find -exec`, `su -c`, `tmux` and `screen`,
 `uv run`, `poetry run`, `mise exec` and other task runners, `trap '...'`, `eval`,
 `bash -c '...'`, `$(...)`, `<(...)`, backticks, `bash <<EOF` and `cat <<EOF | sh` heredocs,
 `bash <<< '...'`, `source <(echo ...)`, `eval "$(cat <<'EOF' ...)"`, `... | (cd x && bash)`,
@@ -68,7 +68,7 @@ generated commands. Known gaps:
   `cat script.txt | bash`.
 - Brace expansions that would make more than 64 words are only checked up to the 64th.
 - When unsure, the guard blocks: some commands bash would reject as syntax errors are denied too,
-  and so is anything nested too deeply to check.
+  and so is anything nested too deeply, or too slow, to check.
 
 If you need a hard guarantee, run the agent as a user that can only signal its own processes.
 
@@ -82,7 +82,7 @@ curl -fsSL https://raw.githubusercontent.com/Aussietin/crewbelt-guard/main/proce
   -o ~/.claude/hooks/process_match_guard.py
 ```
 
-Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 1,150 lines.
+Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 1,200 lines.
 
 **2. Add the hook** to `~/.claude/settings.json` (merge with any `hooks` block you already have):
 
@@ -114,7 +114,7 @@ python3 -m pip install pytest
 python3 -m pytest
 ```
 
-390 tests, including every bypass found in eleven rounds of review.
+431 tests, including every bypass found in twelve rounds of review.
 
 ## Want the rest?
 

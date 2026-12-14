@@ -20,10 +20,11 @@ import os
 import re
 import shlex
 import sys
+import time
 
 _WORD_BREAK = " \t\n;|&()"
 KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "coproc"}
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "yash", "csh", "tcsh", "fish", "pwsh",
+SHELLS = {"bash", "rbash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "yash", "csh", "tcsh", "fish", "pwsh",
           "powershell"}
 _DOC = re.compile(r"__cbdoc(\d+)__")
 _SUB = re.compile(r"__cbsub(\d+)__")
@@ -120,6 +121,7 @@ class _Ctx:
         self.outsubs: set[int] = set()  # the subs that were >(...): they read what is written
         self.seen: set[str] = set()     # texts already checked
         self.calls = 0
+        self.deadline = time.monotonic() + 3  # well inside the hook's 10 s timeout
 
 
 def _prepare(text: str, ctx: _Ctx) -> str:
@@ -205,6 +207,8 @@ def _prepare(text: str, ctx: _Ctx) -> str:
                 word = m.group(1) if m else ""
                 if not word and re.fullmatch(r"[A-Za-z_]\w*", body):
                     word = "$" + body  # ${SHELL} is $SHELL
+                if body == "IFS" and stack[-1][0] != "dq":
+                    word = " "  # `pkill${IFS}-f${IFS}x`: an unquoted ${IFS} splits words
                 out.append(re.sub(r"(?<!\\)#", r"\\#", word) if word else "$__cbparam__")
                 i += 1
                 continue
@@ -510,11 +514,11 @@ def _split(command: str) -> list[tuple[str, str]]:
             blank = not "".join(buf).strip()
             bare = delim.lstrip(")")
             closes = delim[:len(delim) - len(bare)] if blank else ""  # `(a); b`: keep the ) for b
-            if bare == "|" and c == "(" and blank:
-                delim = closes + "|("  # `cmd | (bash)`: the subshell is still fed by the pipe
-                i += 1
+            if blank and c == "(" and bare.rstrip("(") in ("|", "\n", ";", "&&", "||", "&", ""):
+                delim = closes + bare + "("  # `cmd | (bash)` is still fed by the pipe; `a; (b)`
+                i += 1                       # still starts a new pipeline
                 continue
-            if bare == "|" and c in "\n&" and blank:
+            if blank and (bare == "|" and c in "\n&" or bare.startswith("|(") and c == "\n"):
                 buf = []  # `cmd |\n bash` and `cmd |& bash` are still pipes
                 i += 1
                 continue
@@ -646,7 +650,7 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
     `cat <<EOF | sh`), in which case the body is parsed as commands. Bodies of backticks,
     $(...) and <(...), and the script of `bash -c '...'`, are parsed as commands too."""
     ctx = _ctx or _Ctx()
-    if _depth > 8 or ctx.calls > 20000:
+    if _depth > 8 or ctx.calls > 20000 or time.monotonic() > ctx.deadline:
         return [_UNSURE]
     if command in ctx.seen:
         return []
@@ -684,10 +688,10 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
     for n, (toks, delim) in enumerate(parts):
         bare = delim.lstrip(")")
         parens = max(0, parens - (len(delim) - len(bare)))
-        if n == 0 or (bare in ("\n", ";", "&&", "||", "&") and depth + parens == 0):
+        if n == 0 or (bare.rstrip("(") in ("\n", ";", "&&", "||", "&") and depth + parens == 0):
             start, depth, parens, fed = n, 0, 0, False  # a new pipeline, unless inside { } or ( )
         fed = fed or bare.startswith("|") and bare != "||"
-        parens += "(" in bare
+        parens += bare.count("(")
         for t in toks:  # `{ case ...`, `then while ...`: count every opener before the command
             if t in _COMPOUND_OPEN:
                 depth += 1
@@ -733,6 +737,10 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
             args = inner[2:] if inner[1] == "--" else inner[1:]
             if args and not args[0].startswith("-"):
                 extra.append(args[0])
+        elif head in ("mapfile", "readarray"):  # `mapfile -C 'cmd' -c 1`: the callback runs
+            for j, a in enumerate(inner[1:-1], start=1):
+                if a == "-C":
+                    extra.append(inner[j + 1])
         elif head in ("ssh", "mosh") and len(inner) > 2:
             remote = _ssh_remote_command(inner[1:])
             if remote:
@@ -742,12 +750,13 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
         if m and int(m.group(1)) < len(ctx.subs):
             for out in _sub_output(ctx, int(m.group(1)))[:16]:
                 extra.append(" ".join([out] + [shlex.quote(w) for w in inner[1:]]))
-        # `pgrep $(echo -f) x`: an argument made of one substitution's output
+        # `pgrep $(echo -f) x`, `pkill -$(echo f) x`: an argument made of a substitution's output
         if head in ("pkill", "pgrep", "killall"):
             for j, t in enumerate(inner[1:], start=1):
-                m = _SUB.fullmatch(t.lstrip("$"))
-                if m and int(m.group(1)) < len(ctx.subs):
-                    for out in _sub_output(ctx, int(m.group(1)))[:16]:
+                m = re.fullmatch(r"(-*)\$?__cbsub(\d+)__", t)
+                if m and int(m.group(2)) < len(ctx.subs):
+                    for out in _sub_output(ctx, int(m.group(2)))[:16]:
+                        out = m.group(1) + out.strip()
                         try:
                             result.append(inner[:j] + shlex.split(out) + inner[j + 1:])
                         except ValueError:
@@ -955,7 +964,8 @@ def base(tok: str) -> str:
 WRAPPERS = {"sudo", "doas", "command", "builtin", "env", "xargs", "time", "nice", "ionice", "timeout",
             "nohup", "exec", "stdbuf", "parallel", "watch", "flock", "chronic", "unbuffer", "setsid",
             "taskset", "chrt", "busybox", "systemd-run", "strace", "ltrace", "caffeinate", "unshare",
-            "firejail", "nsenter", "numactl", "prlimit", "fakeroot", "dbus-launch", "dbus-run-session"}
+            "firejail", "nsenter", "numactl", "prlimit", "fakeroot", "dbus-launch", "dbus-run-session",
+            "runuser", "pkexec", "toybox"}
 # `uv run CMD`, `poetry run CMD`, `mise exec -- CMD`: runners that start a command
 RUNNERS = {"uv": "run", "poetry": "run", "pipenv": "run", "pdm": "run", "hatch": "run", "rye": "run",
            "mise": "exec", "rtx": "exec", "asdf": "exec", "conda": "run", "micromamba": "run"}
@@ -980,7 +990,11 @@ WRAPPER_ARG_OPTS = {
     "ltrace": {"-e", "-o", "-p", "-s", "-u", "-n", "-a", "-A", "-D", "-F", "-l", "-x"},
     "caffeinate": {"-t", "-w"},
     "nsenter": {"-t", "-S", "-G", "--target", "--setuid", "--setgid"},
-    "numactl": {"-C", "-N", "-m", "-p", "-i", "-P"},
+    "numactl": {"-C", "-N", "-m", "-p", "-i", "-P", "--physcpubind", "--cpunodebind", "--membind",
+                "--preferred", "--interleave", "--preferred-many"},
+    "runuser": {"-u", "-g", "-G", "-s", "-w", "--user", "--group", "--supp-group", "--shell",
+                "--whitelist-environment"},
+    "pkexec": {"-u", "--user"},
     "prlimit": {"-p", "--pid"},
     "fakeroot": {"-l", "-s", "-i", "--lib", "--faked"},
     "uv": {"--with", "--python", "-p", "--project", "--directory", "--env-file", "--package",
@@ -1001,7 +1015,20 @@ WRAPPER_ARG_OPTS = {
 }
 # wrappers whose options are followed by one operand before the command:
 # `flock LOCKFILE cmd`, `taskset MASK cmd`, `chrt PRIORITY cmd`
-WRAPPER_OPERANDS = {"flock", "taskset", "chrt"}
+WRAPPER_OPERANDS = {"flock", "taskset", "chrt", "timeout"}
+
+
+def _opt_words(a: str, opts: set[str]) -> int:
+    """How many words option `a` uses: 2 when its value is the next word (`-u bob`, and
+    `-Hu bob` or `-0rI {}`, where the last letter of a cluster takes the value), else 1."""
+    if a in opts:
+        return 2
+    if a.startswith("--") or len(a) < 3:
+        return 1
+    for i, c in enumerate(a[1:], 1):
+        if "-" + c in opts:  # the rest of the cluster is this option's value, if any is left
+            return 2 if i == len(a) - 1 else 1
+    return 1
 
 
 def strip_wrappers(seg: list[str]) -> list[str]:
@@ -1053,11 +1080,9 @@ def strip_wrappers(seg: list[str]) -> list[str]:
                 continue  # the expanded words may start with more env options (-i) or NAME=value
             if w in ("command", "builtin") and re.fullmatch(r"-[a-zA-Z]*[vV][a-zA-Z]*", seg[k]):
                 lookup = True  # `command -v NAME` only looks NAME up
-            k += 2 if seg[k] in opts else 1
+            k += _opt_words(seg[k], opts)
         if lookup:
             return []
-        if w == "timeout" and k < len(seg) and re.fullmatch(r"[\d.]+[smhd]?", seg[k]):
-            k += 1
         if w in WRAPPER_OPERANDS and k < len(seg):
             k += 1
     return seg[k:]
