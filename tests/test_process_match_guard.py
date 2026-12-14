@@ -445,6 +445,70 @@ def test_round10_allowed(cmd):
     assert run(bash(cmd)) is None
 
 
+ROUND11_DENY = [
+    "trap 'pgrep -f foo' EXIT; true",                  # trap strings run later
+    "trap -- 'pgrep -f foo' EXIT",
+    "case a in a) echo 'pgrep -f foo';; esac | bash",  # a case statement piped into a shell
+    "{ case a in a) echo 'pgrep -f foo';; esac; } | bash",
+    "if true; then case a in a) echo 'pgrep -f foo';; esac; fi | bash",
+    '"$BASH" -c \'pgrep -f foo\'',                      # the running shell by variable
+    'echo \'pgrep -f foo\' | "$SHELL"',
+    '"${BASH}" -c \'pgrep -f foo\'',
+    "printf -- 'pgrep -f foo\\n' | bash",
+    "echo 'pgrep -f foo' > >(bash); sleep 1",           # output sent into a shell by >(...)
+    "echo 'pgrep -f foo' | tee >(bash)",
+    "tmux new -d pgrep -f foo",                         # tmux and screen run their operands
+    "screen -dmS w pgrep -f foo",
+    "bash 0<<'EOF'\npgrep -f foo\nEOF",
+    "a[1]=2 pgrep -f foo",                              # array and += assignments in front
+    "a+=1 pgrep -f foo",
+    "{pgrep,-f,foo}",                                   # brace expansion on the command word
+    "p{grep,} -f foo",
+    "echo -e 'pgrep \\x2df foo' | bash",                # escapes that printf and echo -e decode
+    "printf 'pgrep \\055f foo\\n' | bash",
+    "BASH_ENV=<(echo 'pgrep -f foo') bash -c :",
+    "bash -c 'pgrep \"$@\"' _ -f foo",                  # arguments passed to bash -c
+    "bash -c 'pgrep $1 foo' _ -f",
+    "caffeinate -i pgrep -f foo",                       # more wrappers and task runners
+    "unshare -r pgrep -f foo",
+    "fakeroot pgrep -f foo",
+    "uv run pgrep -f foo",
+    "uv run --with x pgrep -f foo",
+    "poetry run pgrep -f foo",
+    "mise exec node@20 -- pgrep -f foo",
+]
+
+ROUND11_ALLOW = [
+    "(cd docs && grep -n 'pkill -f' guide.md); echo done | sh",
+    "trap 'rm -f tmp' EXIT",
+    "trap - EXIT",
+    "trap -p",
+    'echo "$SHELL"',
+    "tmux new -d -s work",
+    "uv run pytest -q",
+    "pgrep -u $(id -u) -g $(id -g) -x $(whoami) -P $(cat p) -s $(cat s) -t $(tty)",
+    "echo {a,b}{c,d}",
+    "printf -- '%s\\n' 'pkill -f is bad' > notes.txt",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND11_DENY)
+def test_round11_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND11_ALLOW)
+def test_round11_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
+def test_many_substitutions_stay_fast():
+    import time
+    start = time.time()
+    assert _module().violation("Bash", "pkill -f x " + "$(echo) " * 30) is not None
+    assert time.time() - start < 2
+
+
 def _module():
     import importlib.util
     spec = importlib.util.spec_from_file_location("process_match_guard", HOOK)
@@ -454,7 +518,7 @@ def _module():
 
 
 @pytest.mark.parametrize("cmd", ALLOW + ROUND7_ALLOW + ROUND8_ALLOW + ROUND9_ALLOW
-                         + ROUND10_ALLOW)
+                         + ROUND10_ALLOW + ROUND11_ALLOW)
 def test_allowed_without_parser_error(cmd):
     """The hook fails open, so an allow test alone can't tell a clean parse from a crash."""
     assert _module().violation("Bash", cmd) is None

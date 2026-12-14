@@ -38,10 +38,12 @@ anything.
 | `killall -r REGEX`, `killall --regex` (and `-m`, the macOS spelling) | `kill PID` for a process you started. `killall NAME` still kills every process of that name, other agents' too |
 
 It still catches them inside `sudo`, `nice`, `timeout`, `env`, `xargs`, `watch`, `parallel`,
-`flock`, `setsid`, `systemd-run`, `strace`, `find -exec`, `su -c`, `tmux send-keys`, `eval`,
+`flock`, `setsid`, `systemd-run`, `strace`, `unshare`, `find -exec`, `su -c`, `tmux` and `screen`,
+`uv run`, `poetry run`, `mise exec` and other task runners, `trap '...'`, `eval`,
 `bash -c '...'`, `$(...)`, `<(...)`, backticks, `bash <<EOF` and `cat <<EOF | sh` heredocs,
 `bash <<< '...'`, `source <(echo ...)`, `eval "$(cat <<'EOF' ...)"`, `... | (cd x && bash)`,
-`if`/`then`/`do` blocks, `printf ... | bash` (whatever options the shell gets), `{-f,}`, `-{e..g}`
+`if`/`then`/`do` and `case` blocks, `printf ... | bash` and `tee >(bash)` (whatever options the
+shell gets), `"$BASH" -c`, `bash -c '...' _ -f` arguments, `{-f,}`, `{pgrep,-f,x}`, `-{e..g}`
 and `${X:--f}` expansions, words printed by `$(...)`, line continuations, and `ssh host '...'`
 or a heredoc piped to `ssh`.
 
@@ -64,6 +66,7 @@ generated commands. Known gaps:
 - Words built at run time: variables set earlier (`f=-f; pkill $f x`), `set --`, `xargs` reading
   its arguments from stdin, and input a shell gets from somewhere the guard can't see, like
   `cat script.txt | bash`.
+- Brace expansions that would make more than 64 words are only checked up to the 64th.
 - When unsure, the guard blocks: some commands bash would reject as syntax errors are denied too,
   and so is anything nested too deeply to check.
 
@@ -79,7 +82,7 @@ curl -fsSL https://raw.githubusercontent.com/Aussietin/crewbelt-guard/main/proce
   -o ~/.claude/hooks/process_match_guard.py
 ```
 
-Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 1,000 lines.
+Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 1,150 lines.
 
 **2. Add the hook** to `~/.claude/settings.json` (merge with any `hooks` block you already have):
 
@@ -111,7 +114,7 @@ python3 -m pip install pytest
 python3 -m pytest
 ```
 
-339 tests, including every bypass found in ten rounds of review.
+390 tests, including every bypass found in eleven rounds of review.
 
 ## Want the rest?
 
