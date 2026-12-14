@@ -67,6 +67,9 @@ generated commands. Known gaps:
   its arguments from stdin, and input a shell gets from somewhere the guard can't see, like
   `cat script.txt | bash`.
 - Brace expansions that would make more than 64 words are only checked up to the 64th.
+- Option letters built from several pieces (`pgrep -a$(echo f)`) and `$IFS` spellings other than
+  `${IFS}`.
+- Commands of several hundred kilobytes can run past the hook's timeout, which lets them through.
 - When unsure, the guard blocks: some commands bash would reject as syntax errors are denied too,
   and so is anything nested too deeply, or too slow, to check.
 
@@ -114,7 +117,7 @@ python3 -m pip install pytest
 python3 -m pytest
 ```
 
-431 tests, including every bypass found in twelve rounds of review.
+436 tests, including every bypass found in thirteen rounds of review.
 
 ## Want the rest?
 

@@ -532,6 +532,9 @@ ROUND12_DENY = [
     "pgrep -`echo f` foo",
     "pgrep${IFS}-f${IFS}foo",
     "mapfile -C 'pgrep -f foo' -c 1 <<< x",
+    "watch -tn 1 'pgrep -f foo'",                       # option clusters inside watch and parallel
+    "parallel -kj 2 'pkill -f {}' ::: foo",
+    "mapfile -tC 'pgrep -f foo' -c 1 arr <<< x",
     "tmux new -d " * 150,                               # too slow to check: blocked, not let through
 ]
 
@@ -545,6 +548,7 @@ ROUND12_ALLOW = [
     "sudo -Hu bob ls",
     "echo x | xargs -rI {} echo {}",
     "stdbuf -oL make",
+    "watch -tn 1 'ls -la'",
 ]
 
 

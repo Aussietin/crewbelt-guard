@@ -738,9 +738,11 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
             if args and not args[0].startswith("-"):
                 extra.append(args[0])
         elif head in ("mapfile", "readarray"):  # `mapfile -C 'cmd' -c 1`: the callback runs
-            for j, a in enumerate(inner[1:-1], start=1):
-                if a == "-C":
+            for j, a in enumerate(inner[1:], start=1):
+                if re.fullmatch(r"-[a-zA-Z]*C", a) and j + 1 < len(inner):  # `-C 'cmd'`, `-tC 'cmd'`
                     extra.append(inner[j + 1])
+                elif re.match(r"-[a-zA-Z]*C.", a):  # `-C'cmd'`
+                    extra.append(a[a.index("C") + 1:])
         elif head in ("ssh", "mosh") and len(inner) > 2:
             remote = _ssh_remote_command(inner[1:])
             if remote:
@@ -778,7 +780,7 @@ def _wrapped_scripts(toks: list[str]) -> list[str]:
             opts = WRAPPER_ARG_OPTS[w]
             j = 0
             while j < len(rest) and rest[j].startswith("-") and rest[j] != "--":
-                j += 2 if rest[j] in opts else 1
+                j += _opt_words(rest[j], opts)
             words = rest[j + (rest[j:j + 1] == ["--"]):]
             if w == "parallel":
                 words = words[:next((x for x, v in enumerate(words) if v.startswith(":::")), len(words))]
