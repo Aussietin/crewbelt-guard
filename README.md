@@ -37,27 +37,41 @@ anything.
 | `pkill -f PATTERN`, `pgrep -f`, `pkill -af`, `--full` (and `--ful`, `--fu`) | `pgrep -x NAME`, `ps -C NAME -o pid,args`, then `kill PID` |
 | `killall -r REGEX`, `killall --regex` (and `-m`, the macOS spelling) | `kill PID` for a process you started. `killall NAME` still kills every process of that name, other agents' too |
 
-It still catches them inside `sudo`, `nice`, `timeout`, `env`, `xargs`, `watch`, `eval`,
-`bash -c '...'`, `$(...)`, backticks, `bash <<EOF` heredocs, `if`/`then`/`do` blocks, `printf ... | bash`, line continuations and
-`ssh host '...'`.
+It still catches them inside `sudo`, `nice`, `timeout`, `env`, `xargs`, `watch`, `parallel`,
+`flock`, `setsid`, `systemd-run`, `strace`, `unshare`, `runuser`, `pkexec`, `find -exec`, `su -c`, `tmux` and `screen`,
+`uv run`, `poetry run`, `mise exec` and other task runners, `trap '...'`, `eval`,
+`bash -c '...'`, `$(...)`, `<(...)`, backticks, `bash <<EOF` and `cat <<EOF | sh` heredocs,
+`bash <<< '...'`, `source <(echo ...)`, `eval "$(cat <<'EOF' ...)"`, `... | (cd x && bash)`,
+`if`/`then`/`do` and `case` blocks, `printf ... | bash` and `tee >(bash)` (whatever options the
+shell gets), `"$BASH" -c`, `bash -c '...' _ -f` arguments, `{-f,}`, `{pgrep,-f,x}`, `-{e..g}`
+and `${X:--f}` expansions, words printed by `$(...)`, line continuations, and `ssh host '...'`
+or a heredoc piped to `ssh`.
 
 It allows text that only mentions them: `echo 'pkill -f'`, `rg 'pkill -f' docs/`, and heredoc
 bodies fed to anything other than a shell. In an unquoted heredoc, bash does run `$(...)` and
 backticks, so the guard checks those; `\$(...)` and quoted `<<'EOF'` bodies are plain text.
 
-If the hook's input is malformed or the command can't be parsed (for example an unbalanced quote), it allows the call and leaves it to Claude Code's normal permission handling. A wrong path to the script is different: Python exits 2, which Claude Code treats as a block, so check the path in step 3.
+A command with an unbalanced quote is still checked up to the quote, because bash runs the lines before it.
+If the hook's input is malformed or can't be read, it allows the call and leaves it to Claude Code's normal permission handling. A wrong path to the script is different: Python exits 2, which Claude Code treats as a block, so check the path in step 3.
 Set `PROCESS_GUARD_OFF=1` to turn it off (only the exact value `1`).
 
 ## Known limits
 
 This is a seatbelt against an agent's honest mistakes, not a security boundary. It parses shell with
-a small hand-written scanner, and bash has more corners than that. Known gaps, found in review and
-not fixed:
+a small hand-written scanner, and bash has more corners than that. Heredocs, quotes, continuations
+and `$(...)` are read the way bash 5.2 reads them, checked against real bash with thousands of
+generated commands. Known gaps:
 
-- Heredoc bodies that contain backslash-newline or a lone quote, mixed with a later line
-  continuation (for example a quoted `<<'EOF'` body ending in `\`).
-- `bash --init-file ... -s` and `bash -s -- operand` fed by a pipe: the piped script isn't scanned.
-- Scripts the agent writes to a file and runs later, and shell functions defined in earlier calls.
+- Scripts the agent writes to a file and runs later, and shell functions or aliases.
+- Words built at run time: variables set earlier (`f=-f; pkill $f x`), `set --`, `xargs` reading
+  its arguments from stdin, and input a shell gets from somewhere the guard can't see, like
+  `cat script.txt | bash`.
+- Brace expansions that would make more than 64 words are only checked up to the 64th.
+- Option letters built from several pieces (`pgrep -a$(echo f)`) and `$IFS` spellings other than
+  `${IFS}`.
+- Commands of several hundred kilobytes can run past the hook's timeout, which lets them through.
+- When unsure, the guard blocks: some commands bash would reject as syntax errors are denied too,
+  and so is anything nested too deeply, or too slow, to check.
 
 If you need a hard guarantee, run the agent as a user that can only signal its own processes.
 
@@ -71,7 +85,7 @@ curl -fsSL https://raw.githubusercontent.com/Aussietin/crewbelt-guard/main/proce
   -o ~/.claude/hooks/process_match_guard.py
 ```
 
-Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 460 lines.
+Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 1,200 lines.
 
 **2. Add the hook** to `~/.claude/settings.json` (merge with any `hooks` block you already have):
 
@@ -103,7 +117,7 @@ python3 -m pip install pytest
 python3 -m pytest
 ```
 
-138 tests, including every bypass found in seven rounds of review.
+436 tests, including every bypass found in thirteen rounds of review.
 
 ## Want the rest?
 
