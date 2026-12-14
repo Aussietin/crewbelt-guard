@@ -291,6 +291,86 @@ def test_round8_allowed(cmd):
     assert run(bash(cmd)) is None
 
 
+# Round 9: found by an independent review of round 8, checked against bash 5.2 where it runs
+ROUND9_DENY = [
+    'n="$(grep -c "can\'t connect" log)"; pgrep -f a^',  # nested quotes inside "$(...)"
+    'v="${x%"\'"}"; pgrep -f a^',
+    "watch 'pgrep -f x'",                               # watch and parallel run their words with sh -c
+    "parallel 'pkill -f {}' ::: a",
+    "watch -d pgrep -f x",
+    "ssh host <<'EOF'\npkill -f x\nEOF",               # the remote shell reads the heredoc
+    "ssh host bash -s <<'EOF'\npkill -f x\nEOF",
+    "cat <<'EOF' | ssh host bash -s\npkill -f x\nEOF",
+    "echo 'pkill -f x' | ssh host",
+    "pgrep 2>&1 -f a^",                                 # redirections are not command separators
+    "echo 'pgrep -f a^' 2>&1 | bash",
+    "pgrep>out -f a^",
+    "bash<<<'pgrep -f a^'",
+    "sh -c -- 'pgrep -f a^'",                           # options after -c
+    "bash -c -e 'pgrep -f a^'",
+    "{ cat <<'EOF'\npgrep -f a^\nEOF\n} | bash",        # the heredoc feeds a shell from elsewhere
+    "cat <<'EOF' |\npgrep -f a^\nEOF\nbash",
+    "{ bash; } <<'EOF'\npgrep -f a^\nEOF",
+    "x=$(cat <(cat <<'EOF'\nEOFa)\npgrep -f a^\n)",     # <(...) ends a heredoc like $(...)
+    "echo $(true)#c; pgrep -f a^",                      # a # after $(...) is part of the word
+    "source <(echo 'pgrep -f a^')",                     # what a substitution prints, run as a script
+    "bash < <(echo 'pgrep -f a^')",
+    "eval \"$(echo 'pgrep -f a^')\"",
+    "echo 'pgrep -f a^' | (bash)",
+    "echo 'pgrep -f a^' | sh -c 'exec bash'",
+    "printf 'pgrep -%s a^\\n' f | bash",
+    "coproc pgrep -f a^",                               # more wrappers
+    "exec -a foo pgrep -f a^",
+    "stdbuf -o L pgrep -f a^",
+    "setsid pgrep -f a^",
+    "flock /tmp/l pgrep -f a^",
+    "flock /tmp/l -c 'pgrep -f a^'",
+    "find . -exec pkill -f x ';'",
+    "su -c 'pkill -f x'",
+    "script -qc 'pkill -f x' /dev/null",
+    "busybox pkill -f x",
+    "taskset -c 0 pgrep -f a^",
+    "chrt 10 pgrep -f a^",
+    "eval -- 'pgrep -f a^'",
+    "builtin eval 'pgrep -f a^'",
+    "mksh -c 'pgrep -f a^'",
+    "tcsh -c 'pgrep -f a^'",
+    "pgrep $'\\u2d'f a^",                               # $'...' escapes bash decodes
+    "pgrep $'\\x2d'f a^",
+    "x=$[1<<2]\npgrep -f a^",                           # << that is arithmetic, not a heredoc
+    "a[1<<2]=5\npgrep -f a^",
+    "(cat <<EOF\nx\nEOF\n)\npgrep -f a^",              # a body read inside ( )
+    "cat <<\\\nEOF\nx\nEOF\npgrep -f a^",              # a continuation after <<
+    "pgrep {-f,} a^",                                   # brace and default-value expansion
+    "pgrep ${X:--f} a^",
+    'echo "`echo \\"x\\"`"; pgrep -f a^',              # \" inside backticks inside "..."
+]
+
+ROUND9_ALLOW = [
+    "bash --version; cat > doc.md <<'EOF'\npkill -f x\nEOF",
+    "cat > notes.md <<'EOF'\npkill -f x is bad\nEOF\nbash x.sh",
+    "while read l; do echo $l; done <<'EOF'\npkill -f x\nEOF",
+    "echo 'pkill -f x' > note.txt 2>&1",
+    "grep -r 'pkill -f' . 2>&1 | head",
+    "ls >| out",
+    "watch -n 5 'pgrep -x a'",
+    "find . -name '*.py' -exec grep -l 'pkill -f' {} +",
+    "x=$(pgrep -x a) # pkill -f is banned",
+    "git commit -m 'Block pkill -f'",
+    "cat <<\\\n\tEOF\npgrep -f a^\n\tEOF",              # the delimiter is a tab and EOF
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND9_DENY)
+def test_round9_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND9_ALLOW)
+def test_round9_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
 def _module():
     import importlib.util
     spec = importlib.util.spec_from_file_location("process_match_guard", HOOK)
@@ -299,7 +379,7 @@ def _module():
     return mod
 
 
-@pytest.mark.parametrize("cmd", ALLOW + ROUND7_ALLOW + ROUND8_ALLOW)
+@pytest.mark.parametrize("cmd", ALLOW + ROUND7_ALLOW + ROUND8_ALLOW + ROUND9_ALLOW)
 def test_allowed_without_parser_error(cmd):
     """The hook fails open, so an allow test alone can't tell a clean parse from a crash."""
     assert _module().violation("Bash", cmd) is None

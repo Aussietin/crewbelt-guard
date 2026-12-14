@@ -37,10 +37,11 @@ anything.
 | `pkill -f PATTERN`, `pgrep -f`, `pkill -af`, `--full` (and `--ful`, `--fu`) | `pgrep -x NAME`, `ps -C NAME -o pid,args`, then `kill PID` |
 | `killall -r REGEX`, `killall --regex` (and `-m`, the macOS spelling) | `kill PID` for a process you started. `killall NAME` still kills every process of that name, other agents' too |
 
-It still catches them inside `sudo`, `nice`, `timeout`, `env`, `xargs`, `watch`, `eval`,
-`bash -c '...'`, `$(...)`, backticks, `bash <<EOF` and `cat <<EOF | sh` heredocs, `bash <<< '...'`,
-`if`/`then`/`do` blocks, `printf ... | bash` (whatever options the shell gets), line continuations
-and `ssh host '...'`.
+It still catches them inside `sudo`, `nice`, `timeout`, `env`, `xargs`, `watch`, `parallel`,
+`flock`, `setsid`, `find -exec`, `su -c`, `eval`, `bash -c '...'`, `$(...)`, `<(...)`, backticks,
+`bash <<EOF` and `cat <<EOF | sh` heredocs, `bash <<< '...'`, `source <(echo ...)`,
+`if`/`then`/`do` blocks, `printf ... | bash` (whatever options the shell gets), `{-f,}` and
+`${X:--f}` expansions, line continuations, and `ssh host '...'` or a heredoc piped to `ssh`.
 
 It allows text that only mentions them: `echo 'pkill -f'`, `rg 'pkill -f' docs/`, and heredoc
 bodies fed to anything other than a shell. In an unquoted heredoc, bash does run `$(...)` and
@@ -57,8 +58,10 @@ a small hand-written scanner, and bash has more corners than that. Heredocs, quo
 and `$(...)` are read the way bash 5.2 reads them, checked against real bash with thousands of
 generated commands. Known gaps:
 
-- Scripts the agent writes to a file and runs later, and shell functions defined in earlier calls.
-- Input a shell gets from somewhere the guard can't see, like `cat script.txt | bash`.
+- Scripts the agent writes to a file and runs later, and shell functions or aliases.
+- Words built at run time: variables set earlier (`f=-f; pkill $f x`), `set --`, `xargs` reading
+  its arguments from stdin, and input a shell gets from somewhere the guard can't see, like
+  `cat script.txt | bash`.
 - When unsure, the guard blocks: some commands bash would reject as syntax errors are denied too.
 
 If you need a hard guarantee, run the agent as a user that can only signal its own processes.
@@ -73,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/Aussietin/crewbelt-guard/main/proce
   -o ~/.claude/hooks/process_match_guard.py
 ```
 
-Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 700 lines.
+Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 900 lines.
 
 **2. Add the hook** to `~/.claude/settings.json` (merge with any `hooks` block you already have):
 
@@ -105,7 +108,7 @@ python3 -m pip install pytest
 python3 -m pytest
 ```
 
-198 tests, including every bypass found in eight rounds of review.
+271 tests, including every bypass found in nine rounds of review.
 
 ## Want the rest?
 
