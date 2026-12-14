@@ -234,3 +234,72 @@ def test_round7_denied(cmd):
 @pytest.mark.parametrize("cmd", ROUND7_ALLOW)
 def test_round7_allowed(cmd):
     assert run(bash(cmd)) is None
+
+
+# Round 8: found by running each command through real bash with a logging pgrep stub.
+ROUND8_DENY = [
+    "cat <<'EOF'\nX\\\nEOF\npgrep -f a^\nEOF",       # a quoted body keeps its backslash-newline: EOF ends it
+    "cat <<'EOF'\n'\nEOF\npgr\\\nep -f a^",          # a quote inside a body is data, so the continuation is real
+    "printf '%s\\n' 'pgrep -f a^' | bash --init-file --help -s",  # --help is the init file's name
+    "printf '%s\\n' 'pgrep -f a^' | bash -s -- operand",  # -s: operands are $1.., stdin is still the script
+    "printf '%s\\n' 'pgrep -f a^' | bash +x",
+    "printf '%s\\n' 'pgrep -f a^' | bash -s - -n",   # -n after `-` is an operand, not noexec
+    "bash <<< 'pgrep -f a^'",
+    "bash <<<'pgrep -f a^'",
+    "cat <<'EOF' | bash\npgrep -f a^\nEOF",
+    "source /dev/stdin <<'EOF'\npgrep -f a^\nEOF",
+    "bash +c 'pgrep -f a^'",
+    "pgrep -f a^\n\"",                                 # bash runs line 1 before it finds the open quote
+    "x=\"$(cat <<'EOF'\n\"\nEOF\n)\"\npgrep -f a^",   # a heredoc inside $(...) inside double quotes
+    "cat <<EOF\nE\\\nOF\npgrep -f a^",                # unquoted body: the continuation joins E and OF
+    "cat <<'EOF'\nEOF\r\ncat <<'X'\nEOF\npgrep -f a^\nX",  # `EOF\r` does not end the body
+    "echo '<<EOF'\npgrep -x a\npgrep -f a^\nEOF",
+    "printf '%s\\n' 'pgrep -f a^' | bash -n +n",      # +n turns the syntax-check mode off again
+    "printf '%s\\n' 'pgrep -f a^' | bash 2>/dev/null",  # a redirect is not a script file
+    "echo $((1<<2))\npgrep -f a^\n2",                 # << in arithmetic is a shift, not a heredoc
+    "((y = 1 << 2))\npgrep -f a^\n2",
+    "x=`echo '`\npgrep -f a^",                          # `...` ends at the next backtick, quote or not
+    "pgrep -f a^ X\\",                                 # a trailing backslash is a literal backslash
+    "x=$(cat <<'EOF'\nEOFa) ; pgrep -f a^\nEOF",       # bash 5: in $(...), `EOF...)` ends the body
+    "x=$(\ncat <<EOF\nEOF\\\npgrep -f a^)",
+    "cat <<EOF && \\\nx=$(\npgrep -f a^)\nbody\nEOF",  # the body starts after the $(...) closes
+    "echo \"$(cat <<'EOF'\n`\nEOF\n)\"\npgrep -f a^",
+    "pkill \\\r\n-f blender",                          # CRLF continuation, as on Windows
+]
+
+ROUND8_ALLOW = [
+    "cat <<'EOF'\nE\\\nOF\npgrep -f a^\nEOF",         # quoted body: no continuation, EOF on line 4 ends it
+    "cat <<EOF\nX\\\\\nEOF\npgrep -x a",
+    "cat <<EOF\n\\$(pgrep -f a^)\nEOF",
+    "printf '%s\\n' 'pgrep -f a^' | bash -o noexec",
+    "printf '%s\\n' 'pgrep -f a^' | bash -s --help",  # bash refuses: long options must come first
+    "printf '%s\\n' 'pgrep -f a^' | bash -- script.sh",
+    "pgrep -x a; echo '",
+    "cat <<\"EOF\"\n$(pgrep -f a^)\nEOF\r\nEOF",
+    "cat <<'EOF'\r\npgrep -f a^\r\nEOF\r\necho ok",
+    "x=$(cat <<EOF)\npgrep -f a^\nEOF",               # the body is read after the line ends
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND8_DENY)
+def test_round8_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND8_ALLOW)
+def test_round8_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
+def _module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("process_match_guard", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("cmd", ALLOW + ROUND7_ALLOW + ROUND8_ALLOW)
+def test_allowed_without_parser_error(cmd):
+    """The hook fails open, so an allow test alone can't tell a clean parse from a crash."""
+    assert _module().violation("Bash", cmd) is None
