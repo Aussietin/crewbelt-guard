@@ -38,10 +38,12 @@ anything.
 | `killall -r REGEX`, `killall --regex` (and `-m`, the macOS spelling) | `kill PID` for a process you started. `killall NAME` still kills every process of that name, other agents' too |
 
 It still catches them inside `sudo`, `nice`, `timeout`, `env`, `xargs`, `watch`, `parallel`,
-`flock`, `setsid`, `find -exec`, `su -c`, `eval`, `bash -c '...'`, `$(...)`, `<(...)`, backticks,
-`bash <<EOF` and `cat <<EOF | sh` heredocs, `bash <<< '...'`, `source <(echo ...)`,
-`if`/`then`/`do` blocks, `printf ... | bash` (whatever options the shell gets), `{-f,}` and
-`${X:--f}` expansions, line continuations, and `ssh host '...'` or a heredoc piped to `ssh`.
+`flock`, `setsid`, `systemd-run`, `strace`, `find -exec`, `su -c`, `tmux send-keys`, `eval`,
+`bash -c '...'`, `$(...)`, `<(...)`, backticks, `bash <<EOF` and `cat <<EOF | sh` heredocs,
+`bash <<< '...'`, `source <(echo ...)`, `eval "$(cat <<'EOF' ...)"`, `... | (cd x && bash)`,
+`if`/`then`/`do` blocks, `printf ... | bash` (whatever options the shell gets), `{-f,}`, `-{e..g}`
+and `${X:--f}` expansions, words printed by `$(...)`, line continuations, and `ssh host '...'`
+or a heredoc piped to `ssh`.
 
 It allows text that only mentions them: `echo 'pkill -f'`, `rg 'pkill -f' docs/`, and heredoc
 bodies fed to anything other than a shell. In an unquoted heredoc, bash does run `$(...)` and
@@ -62,7 +64,8 @@ generated commands. Known gaps:
 - Words built at run time: variables set earlier (`f=-f; pkill $f x`), `set --`, `xargs` reading
   its arguments from stdin, and input a shell gets from somewhere the guard can't see, like
   `cat script.txt | bash`.
-- When unsure, the guard blocks: some commands bash would reject as syntax errors are denied too.
+- When unsure, the guard blocks: some commands bash would reject as syntax errors are denied too,
+  and so is anything nested too deeply to check.
 
 If you need a hard guarantee, run the agent as a user that can only signal its own processes.
 
@@ -76,7 +79,7 @@ curl -fsSL https://raw.githubusercontent.com/Aussietin/crewbelt-guard/main/proce
   -o ~/.claude/hooks/process_match_guard.py
 ```
 
-Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 900 lines.
+Or clone this repo and copy `process_match_guard.py`. Read it first: it's about 1,000 lines.
 
 **2. Add the hook** to `~/.claude/settings.json` (merge with any `hooks` block you already have):
 
@@ -108,7 +111,7 @@ python3 -m pip install pytest
 python3 -m pytest
 ```
 
-271 tests, including every bypass found in nine rounds of review.
+339 tests, including every bypass found in ten rounds of review.
 
 ## Want the rest?
 

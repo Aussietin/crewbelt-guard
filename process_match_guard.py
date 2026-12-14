@@ -21,7 +21,6 @@ import re
 import shlex
 import sys
 
-_HERESTRING = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.S)
 _WORD_BREAK = " \t\n;|&()"
 KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "coproc"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "yash", "csh", "tcsh", "fish", "pwsh",
@@ -53,6 +52,18 @@ def _read_word(text: str, i: int):
             quoted = True
             out.append(text[i + 1:i + 2])
             i += 2
+        elif c == "`" or text[i:i + 2] == "$(":  # a substitution in the word, spaces and all
+            j, depth = i + (1 if c == "`" else 2), 0
+            while j < n and (depth or text[j] != ("`" if c == "`" else ")")):
+                if text[j] == "\\":
+                    j += 1
+                elif c != "`" and text[j] == "(":
+                    depth += 1
+                elif c != "`" and text[j] == ")":
+                    depth -= 1
+                j += 1
+            out.append(text[i:j + 1])
+            i = j + 1
         elif c in "'\"" or (c == "$" and text[i + 1:i + 2] in ("'", '"')):
             ansi = c == "$" and text[i + 1] == "'"
             if c == "$":
@@ -74,6 +85,29 @@ def _read_word(text: str, i: int):
             out.append(c)
             i += 1
     return i, "".join(out), quoted
+
+
+def _arith_closes(text: str, j: int) -> bool:
+    """After `$((` or `((` at text[j]: True if bash reads it as arithmetic, that is, if the first
+    `)` that closes the outer pair is followed by another `)`. Otherwise bash re-reads it as a
+    subshell nested in a subshell, `$( (cmd) ...)`, and runs it."""
+    depth, q = 0, None
+    while j < len(text):
+        c = text[j]
+        if q:
+            q = None if c == q else q
+        elif c == "\\":
+            j += 1
+        elif c in "'\"`":
+            q = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            if depth == 0:
+                return text[j + 1:j + 2] == ")"
+            depth -= 1
+        j += 1
+    return True
 
 
 class _Ctx:
@@ -100,16 +134,19 @@ def _prepare(text: str, ctx: _Ctx) -> str:
     stack: list[list] = [["cmd", 0]]  # [kind, index in out where a lifted body starts]
     pending: list[tuple] = []
     wb, i, n = True, 0, len(text)
+    nsub = [0]
 
     def subs_open() -> int:
-        return sum(1 for e in stack if e[0] == "sub")
+        return nsub[0]
 
     def push(kind: str, opener: str):
         stack.append([kind, len(out)])
         out.append(opener)
+        nsub[0] += kind == "sub"
 
     def lift() -> str:
         kind, mark = stack.pop()
+        nsub[0] -= kind == "sub"
         body = "".join(out[mark + 1:])
         del out[mark:]
         return body
@@ -147,7 +184,7 @@ def _prepare(text: str, ctx: _Ctx) -> str:
             i, wb = j + 1, False
             continue
         if c == "$" and nxt in ("(", "{", "["):
-            if text[i:i + 3] == "$((":
+            if text[i:i + 3] == "$((" and _arith_closes(text, i + 3):
                 push("arith", "$((")
                 i += 3
             else:
@@ -160,8 +197,10 @@ def _prepare(text: str, ctx: _Ctx) -> str:
                 stack.pop()
             elif c == "}" and top == "param":
                 body = lift()
-                m = re.fullmatch(r"[\w@*#?$!-]+:?[-=]([^'\"]*)", body)  # ${X:-word}: the default
-                out.append(m.group(1) if m and m.group(1) else "$__cbparam__")
+                # ${X:-word}, ${X-word}, ${X:=word}, ${X:+word}: the word may be what bash uses
+                m = re.fullmatch(r"(?:[A-Za-z_]\w*|\d+|[@*#?$!])(?:\[[^]]*\])?:?[-=+](.*)", body, re.S)
+                word = m.group(1) if m else ""
+                out.append(re.sub(r"(?<!\\)#", r"\\#", word) if word else "$__cbparam__")
                 i += 1
                 continue
             elif top == "param" and c in "'\"":
@@ -229,6 +268,13 @@ def _prepare(text: str, ctx: _Ctx) -> str:
             prev = out[-1][-1:] if out else ""
             if prev and not (prev.isdigit() or prev in " \t\n;|&(<>"):
                 out.append(" ")  # `pgrep>out -f` is `pgrep >out -f`
+        if wb and re.match(r"case[ \t\n]", text[i:i + 5]):
+            stack.append(["case", 0])  # `case x in x) ...`: the pattern's ) closes nothing
+        elif wb and top == "case" and re.match(r"esac(?![^ \t\n;|&()<>])", text[i:i + 5]):
+            stack.pop()
+        if c == "$" and nxt == '"':  # $"..." is a locale-translated "..."
+            i += 1
+            continue
         if c == "'":
             stack.append(["sq", 0])
         elif c == '"':
@@ -241,7 +287,7 @@ def _prepare(text: str, ctx: _Ctx) -> str:
         elif c == "[" and not wb and out and re.search(r"\w$", out[-1]):
             stack.append(["subscript", 0])  # a[1<<2]=x: arithmetic, not a heredoc
         elif c == "(":
-            if wb and nxt == "(":
+            if wb and nxt == "(" and _arith_closes(text, i + 2):
                 push("arith", "((")
                 i += 2
                 continue
@@ -454,7 +500,8 @@ def _split(command: str) -> list[tuple[str, str]]:
                 or (c == "|" and command[i - 1:i] == ">")):  # 2>&1, &>out, >&2, >|out
             wb = True
             if delim == "|" and c == "(" and not "".join(buf).strip():
-                i += 1  # `cmd | (bash)`: the subshell is still fed by the pipe
+                delim = "|("  # `cmd | (bash)`: the subshell is still fed by the pipe
+                i += 1
                 continue
             if delim == "|" and c in "\n&" and not "".join(buf).strip():
                 buf = []  # `cmd |\n bash` and `cmd |& bash` are still pipes
@@ -508,16 +555,63 @@ def _printed(cmds: list[list[str]]) -> list[str]:
     return out
 
 
-def _brace(tok: str, limit: int = 32) -> list[str]:
-    """`{-f,}` -> ['-f', '']: one level of bash brace expansion (quoted braces are expanded too)."""
-    m = re.search(r"\{([^{}]*,[^{}]*)\}", tok)
-    if not m:
-        return [tok]
-    words = [tok[:m.start()] + alt + tok[m.end():] for alt in m.group(1).split(",")]
-    out = []
-    for w in words[:limit]:
-        out += _brace(w, limit)
-    return out[:limit]
+_SEQ = re.compile(r"\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?\}")
+_ALT = re.compile(r"\{([^{}]*,[^{}]*)\}")
+
+
+def _brace(tok: str, limit: int = 64) -> list[str]:
+    """`{-f,}` -> ['-f', ''], `-{e..g}` -> ['-e', '-f', '-g']: bash brace expansion, at most
+    `limit` words (quoted braces are expanded too)."""
+    words, done = [tok], []
+    while words and len(done) + len(words) <= limit:
+        w = words.pop(0)
+        m, seq = _ALT.search(w), _SEQ.search(w)
+        if seq and (not m or seq.start() < m.start()):
+            lo, hi = seq.group(1), seq.group(2)
+            if lo.isalpha() != hi.isalpha():
+                done.append(w)
+                continue
+            a, b = (ord(lo), ord(hi)) if lo.isalpha() else (int(lo), int(hi))
+            step = 1 if b >= a else -1
+            vals = range(a, b + step, step)[:limit]
+            alts = [chr(v) if lo.isalpha() else str(v) for v in vals]
+            words += [w[:seq.start()] + v + w[seq.end():] for v in alts]
+        elif m:
+            words += [w[:m.start()] + alt + w[m.end():] for alt in m.group(1).split(",")]
+        else:
+            done.append(w)
+    return (done + words)[:limit]
+
+
+def _sub_output(ctx: _Ctx, k: int, _depth: int = 0) -> list[str]:
+    """What substitution number k may print, as candidate scripts for a shell, source or eval
+    that runs it: what echo/printf print, and any heredoc body in it (`$(cat <<'EOF' ...)`)."""
+    if k >= len(ctx.subs) or _depth > 4:
+        return []
+    body = ctx.subs[k]
+    inner = _Ctx()
+    flat = _normalize(_prepare(body, inner))
+    out = _printed(segments_simple(flat)) + [d for d, _ in inner.docs]
+    out += [ctx.docs[j][0] for j in _refs(_DOC, flat, ctx.docs)]  # bodies lifted earlier
+    for j in range(len(inner.subs)):
+        out += _sub_output(inner, j, _depth + 1)
+    for j in _refs(_SUB, flat, ctx.subs):
+        if j != k:
+            out += _sub_output(ctx, j, _depth + 1)
+    for text in [t for t in out if "<<" in t][:16]:  # `$(cat <<EOF | bash ...)`: a shell
+        more = _Ctx()                                  # fed text that holds a heredoc prints
+        _prepare(text, more)                           # that heredoc's body too
+        out += [d for d, _ in more.docs]
+    return out
+
+
+def _refs(pattern, text: str, items: list) -> list[int]:
+    """The numbers of the placeholders in text that name an item that exists."""
+    return [int(m.group(1)) for m in pattern.finditer(text) if int(m.group(1)) < len(items)]
+
+
+_COMPOUND_OPEN = {"{", "if", "while", "until", "for", "case", "select"}
+_COMPOUND_CLOSE = {"}", "fi", "done", "esac"}
 
 
 def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[list[str]]:
@@ -527,7 +621,7 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
     `cat <<EOF | sh`), in which case the body is parsed as commands. Bodies of backticks,
     $(...) and <(...), and the script of `bash -c '...'`, are parsed as commands too."""
     if _depth > 8:
-        return []
+        return [["pgrep", "-f", "(nested too deep to check)"]]  # unsure: block
     ctx = _ctx or _Ctx()
     first_doc, first_sub = len(ctx.docs), len(ctx.subs)
     flat = _prepare(command, ctx)
@@ -536,27 +630,34 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
     for body, quoted in docs:
         if not quoted:  # unquoted delimiter: bash expands $(...) and `...` in the body
             extra.extend(_substitutions(body, quotes=False))
-    command = _normalize(_HERESTRING.sub("", flat))
+    command = _normalize(flat)
     extra += _substitutions(command)
     result = []
     parts = _parts(command)
+
+    def doc_bodies(toks: list[str]) -> list[str]:
+        return [ctx.docs[j][0] for t in toks for j in _refs(_DOC, t, ctx.docs)]
+
     # A shell with no -c and no script, fed by a pipe, reads its commands from the pipeline
-    # (`printf '%s\\n' 'pkill -f x' | bash`): scan what the earlier commands on the same line
-    # print, and every heredoc body (`{ cat <<EOF ... } | bash`).
-    start, piped = 0, False
+    # (`printf '%s\\n' 'pkill -f x' | bash`, `cat <<EOF | sh`, `... | (cd x && bash)`): scan
+    # what the earlier commands of that pipeline print, and the heredoc bodies they read.
+    start, depth, fed = 0, 0, False
     for n, (toks, delim) in enumerate(parts):
-        if delim in ("\n", ""):
-            start = n
+        if delim == "" or (delim in ("\n", ";", "&&", "||", "&") and depth == 0):
+            start, depth, fed = n, 0, False  # a new pipeline, unless inside { } or ( )
+        fed = fed or delim.startswith("|")
+        depth += ("(" in delim) - (delim == ")" and depth > 0)
+        depth += (toks[0] in _COMPOUND_OPEN) - (toks[0] in _COMPOUND_CLOSE and depth > 0)
         inner = strip_wrappers(toks)
-        if delim == "|" and inner and _reads_stdin_script(inner):
-            piped = True
+        if fed and inner and _reads_stdin_script(inner):
             extra += _printed([t for t, _ in parts[start:n]])
+            for t, _ in parts[start:n]:
+                extra += doc_bodies(t)
     # A heredoc on a compound command's end (`{ bash; } <<EOF`, `(bash) <<EOF`) feeds what is
     # inside it: scan the body if any shell in the command reads stdin.
-    if not piped and any(_DOC.search(t) and not strip_wrappers(toks) for toks, _ in parts for t in toks):
-        piped = any(strip_wrappers(toks) and _reads_stdin_script(strip_wrappers(toks)) for toks, _ in parts)
-    if piped:
-        extra += [body for body, _ in docs]
+    if any(doc_bodies(toks) and not strip_wrappers(toks) for toks, _ in parts):
+        if any(strip_wrappers(toks) and _reads_stdin_script(strip_wrappers(toks)) for toks, _ in parts):
+            extra += [body for body, _ in docs]
     for toks, _ in parts:
         result.append(toks)
         inner = strip_wrappers(toks)
@@ -564,15 +665,15 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
             continue
         head = base(inner[0])
         if _reads_stdin_script(inner):  # `bash <<'EOF'`, `ssh host <<'EOF'`, `source /dev/stdin <<EOF`
-            extra += [ctx.docs[int(m.group(1))][0] for t in toks for m in [_DOC.search(t)] if m]
+            extra += doc_bodies(toks)
             extra += _herestrings(inner)
         if head in SHELLS or head in ("source", ".", "eval"):
             extra += _herestrings(inner)  # `bash <<< 'cmd'`: scanned whatever the options say
-            # `source <(echo ...)`, `bash < <(printf ...)`, `eval "$(echo ...)"`: what the
-            # substitution prints is run as a script
+            # `source <(echo ...)`, `bash < <(printf ...)`, `eval "$(echo ...)"`,
+            # `bash -c "$(cat <<'EOF' ...)"`: what the substitution prints is run as a script
             for t in inner[1:]:
-                for m in _SUB.finditer(t):
-                    extra += _printed(segments_simple(ctx.subs[int(m.group(1))]))
+                for j in _refs(_SUB, t, ctx.subs):
+                    extra += _sub_output(ctx, j)
         if head in SHELLS:
             extra += _shell_scripts(inner)
         elif head == "eval" and len(inner) > 1:
@@ -581,6 +682,14 @@ def segments(command: str, _depth: int = 0, _ctx: _Ctx | None = None) -> list[li
             remote = _ssh_remote_command(inner[1:])
             if remote:
                 extra.append(remote)
+        # `$(echo pgrep) -f x`, `pgrep $(echo -f) x`: a word made of one substitution's output
+        if _SUB.fullmatch(inner[0].lstrip("$")) or head in ("pkill", "pgrep", "killall"):
+            for j, t in enumerate(inner):
+                m = _SUB.fullmatch(t.lstrip("$"))
+                if m and int(m.group(1)) < len(ctx.subs):
+                    for out in _sub_output(ctx, int(m.group(1)))[:16]:
+                        extra.append(" ".join([shlex.quote(w) for w in inner[:j]] + [out]
+                                              + [shlex.quote(w) for w in inner[j + 1:]]))
         extra += _wrapped_scripts(toks)
     for e in extra:
         result += segments(e, _depth + 1, ctx)
@@ -608,7 +717,24 @@ def _wrapped_scripts(toks: list[str]) -> list[str]:
                 if a in ("-exec", "-execdir", "-ok", "-okdir"):
                     end = next((x for x in range(j + 1, len(rest)) if rest[x] in (";", "+")), len(rest))
                     out.append(shlex.join(rest[j + 1:end]))
-        elif w in ("su", "runuser", "script", "flock"):
+        elif w in ("tmux", "screen"):
+            # `tmux send-keys 'cmd' C-m`, `tmux new -d 'cmd'`, `screen -X stuff 'cmd'`: the
+            # words may be typed into or run by a shell
+            words = [a for a in rest if not a.startswith("-")]
+            out += [a for a in words if " " in a] + [" ".join(words)]
+        elif w == "script":
+            ops, j = [], 0
+            while j < len(rest):
+                if rest[j] in ("-t", "-T", "-F", "-E", "-I", "-O", "-B", "-m"):
+                    j += 2
+                    continue
+                if not rest[j].startswith("-"):
+                    ops = rest[j:]  # FILE, then the command and its own options
+                    break
+                j += 1
+            if len(ops) > 1:  # BSD and macOS: `script -q FILE cmd args...`
+                out.append(shlex.join(ops[1:]))
+        if w in ("su", "runuser", "script", "flock"):
             for j, a in enumerate(rest):
                 if a in ("-c", "--command") or (re.fullmatch(r"-[a-zA-Z]*c", a) and w == "script"):
                     out += rest[j + 1:j + 2]
@@ -755,7 +881,7 @@ def base(tok: str) -> str:
 
 WRAPPERS = {"sudo", "doas", "command", "builtin", "env", "xargs", "time", "nice", "ionice", "timeout",
             "nohup", "exec", "stdbuf", "parallel", "watch", "flock", "chronic", "unbuffer", "setsid",
-            "taskset", "chrt", "busybox"}
+            "taskset", "chrt", "busybox", "systemd-run", "strace", "ltrace"}
 SSH_ARG_OPTS = set("pilFoJLRDEbcmOQSWwB")  # ssh short options that take an argument
 # wrapper options that take a separate argument
 WRAPPER_ARG_OPTS = {
@@ -769,7 +895,12 @@ WRAPPER_ARG_OPTS = {
     "xargs": {"-n", "-I", "-P", "-L", "-d", "-s", "-a", "-E", "--max-args", "--max-procs",
               "--delimiter", "--arg-file", "--replace", "--max-lines", "--max-chars", "--eof",
               "--process-slot-var"},
-    "env": {"-u", "-C", "--unset", "--chdir", "--argv0", "-a"},
+    "env": {"-u", "-C", "-P", "--unset", "--chdir", "--argv0", "-a"},
+    "systemd-run": {"-p", "-u", "-E", "-H", "-M", "-G", "--property", "--unit", "--description",
+                    "--setenv", "--host", "--machine", "--slice", "--uid", "--gid", "--nice",
+                    "--working-directory", "--on-active", "--on-calendar", "--timer-property"},
+    "strace": {"-e", "-o", "-p", "-s", "-u", "-E", "-P", "-S", "-a", "-b", "-I", "-X", "-O"},
+    "ltrace": {"-e", "-o", "-p", "-s", "-u", "-n", "-a", "-A", "-D", "-F", "-l", "-x"},
     "time": {"-o", "-f", "--output", "--format"},
     "stdbuf": {"-i", "-o", "-e"},
     "parallel": {"-j", "-n", "-N", "-P", "-L", "-l", "-S", "-a", "-d", "-I", "-E", "--jobs",
@@ -792,6 +923,9 @@ def strip_wrappers(seg: list[str]) -> list[str]:
     k = 0
     while k < len(seg):
         t = seg[k]
+        if t == "coproc" and seg[k + 2:k + 3] == ["{"]:  # `coproc NAME { cmd; }`
+            k += 3
+            continue
         if re.fullmatch(r"\w+=.*", t) or t in KEYWORDS:
             k += 1
             continue
@@ -855,7 +989,7 @@ def _forbidden(cmd: str, args: list[str]) -> bool:
     """True if args hold -f/--full (pkill, pgrep) or -r/-m/--regexp (killall) as an option,
     not as the value of another option (`pgrep -d -f`, `pgrep -d -- --full`)."""
     grep = cmd in ("pkill", "pgrep")
-    short_hit, long_hit, min_len = ("f", "--full", 3) if grep else ("rm", "--regexp", 4)
+    short_hit, long_hit, min_len = ("f", "--full", 3) if grep else ("rm", "--regexp", 3)
     skip = False
     for a in args:
         if skip:
@@ -888,6 +1022,8 @@ def violation(tool: str, command: str):
         if not seg:
             continue
         cmd = base(seg[0])
+        if cmd not in ("pkill", "pgrep", "killall"):
+            continue
         args = [w for a in seg[1:] for w in _brace(a) if w]  # `pgrep {-f,} x` is `pgrep -f x`
         if cmd in ("pkill", "pgrep") and _forbidden(cmd, args):
             return f"{cmd} -f"

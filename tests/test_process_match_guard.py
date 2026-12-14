@@ -371,6 +371,80 @@ def test_round9_allowed(cmd):
     assert run(bash(cmd)) is None
 
 
+# Round 10: found by a second independent review, checked against bash 5.2 where it runs
+ROUND10_DENY = [
+    "eval \"$(cat <<'EOF'\npgrep -f foo\nEOF\n)\"",      # a heredoc printed into eval, bash or source
+    "bash -c \"$(cat <<'EOF'\npgrep -f foo\nEOF\n)\"",
+    "source <(cat <<'EOF'\npgrep -f foo\nEOF\n)",
+    "bash < <(cat <<'EOF'\npgrep -f foo\nEOF\n)",
+    "bash <(cat <<'EOF'\npgrep -f foo\nEOF\n)",
+    "bash <<< \"$(cat <<'EOF'\npgrep -f foo\nEOF\n)\"",
+    "bash -c \"`cat <<'EOF'\npgrep -f foo\nEOF\n`\"",
+    "x=$((cd . && pgrep -f foo) 2>&1)",                # $(( that bash re-reads as $( (
+    "out=$((pgrep -f foo || true) | head -1)",
+    "((pgrep -f foo) || true)",
+    'pgrep ${x:-"-f"} foo',                              # every ${...} word form
+    "pgrep ${x:-'-f'} foo",
+    'pgrep "${x:-"-f"}" foo',
+    "pgrep ${HOME:+-f} foo",
+    "pgrep ${x--f} foo",
+    "echo ${x:-#}; pgrep -f foo",
+    "echo ${COLOR:- #fff} && pgrep -f foo",
+    "echo $(case x in x) pgrep -f foo;; esac)",         # a case pattern's ) inside $(...)
+    "echo 'pgrep -f foo' | (cd . && bash)",             # a pipe into a compound command
+    "echo 'pgrep -f foo' | { cd .; bash; }",
+    "echo 'pgrep -f foo' | if true; then bash; fi",
+    "cat <<'EOF' | (cd . && bash)\npgrep -f foo\nEOF",
+    "{ echo 'pgrep -f foo'\n} | bash",
+    'pgrep $"-f" foo',                                   # $"..." locale strings
+    'echo @"\n"; pgrep -f foo; echo "\n"@',              # bash has no PowerShell here-strings
+    "pgrep -f foo; bash x__cbsub9__",                    # text that looks like a placeholder
+    "bash -s __cbdoc9__; pgrep -f foo",
+    "echo " + "{0,1}" * 24 + "; pkill -f x",             # fast, not 16 million words
+    "pgrep -{e..g} foo",
+    "coproc P { pgrep -f foo; }; wait",
+    "eval " * 10 + "pgrep -f foo",                       # too deep to check: blocked
+    "killall --r x",
+    "tmux send-keys 'pkill -f x' C-m",
+    "tmux new -d 'pkill -f x'",
+    "screen -X stuff 'pkill -f x\n'",
+    "systemd-run --user pkill -f x",
+    "strace -f -o out pkill -f x",
+    "script -q out pkill -f x",
+    "env -P x pkill -f x",
+    "pgrep $(echo -f) foo",                              # a word printed by a substitution
+    "$(echo pgrep -f foo)",
+    "`cat <<EOF | bash\ncat <<\\EOF\npgrep -f a^\n`",      # found by fuzzing against bash
+    "cat <<EOF`echo x`\nhi\nEOF`echo x`\npgrep -f a^",
+    "cat <<$(echo a b)\nx\n$(echo a b)\npgrep -f a^",
+]
+
+ROUND10_ALLOW = [
+    "grep -rn 'pkill -f' . ; echo done | sh",
+    "cat > n.md <<'EOF'\npgrep -f is bad\nEOF\necho ls | sh",
+    "echo $((1 + (2 * 3)))",
+    "((x = (1 + 2) * 3))",
+    "echo ${x:-default}",
+    "case $1 in -f) echo f;; esac",
+    "x=$(case $1 in a) echo a;; esac)",
+    "echo " + "{0,1}" * 24,
+    "gh pr create --body \"$(cat <<'EOF'\nFixes pkill -f misuse\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\nBlock pgrep -f\nEOF\n)\"",
+    "tmux new -d 'pgrep -x a'",
+    "pgrep -x $(cat name)",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND10_DENY)
+def test_round10_denied(cmd):
+    assert decision(run(bash(cmd))) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ROUND10_ALLOW)
+def test_round10_allowed(cmd):
+    assert run(bash(cmd)) is None
+
+
 def _module():
     import importlib.util
     spec = importlib.util.spec_from_file_location("process_match_guard", HOOK)
@@ -379,7 +453,8 @@ def _module():
     return mod
 
 
-@pytest.mark.parametrize("cmd", ALLOW + ROUND7_ALLOW + ROUND8_ALLOW + ROUND9_ALLOW)
+@pytest.mark.parametrize("cmd", ALLOW + ROUND7_ALLOW + ROUND8_ALLOW + ROUND9_ALLOW
+                         + ROUND10_ALLOW)
 def test_allowed_without_parser_error(cmd):
     """The hook fails open, so an allow test alone can't tell a clean parse from a crash."""
     assert _module().violation("Bash", cmd) is None
