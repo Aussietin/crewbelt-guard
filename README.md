@@ -141,3 +141,7 @@ mistake or near miss in a setup I run every day.
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+## More guards in the full kit
+
+This hook is the free sampler. The full [Crewbelt kit](https://sparkwirelab.itch.io/crewbelt) adds a send gate (nothing reaches another person until you type `send <phrase>`), a private-files guard, a search guard, a merge-that-publishes guard, a HANDOFF.md baton CLI for async notes between agents, CLAUDE.md rule templates with the reason behind each rule, and a review method. A 10-minute installer, 395 tests, Python 3.9+, no server. US$9 single licence, US$99 for 5 seats.
