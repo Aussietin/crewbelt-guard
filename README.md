@@ -118,6 +118,8 @@ This guard is complete on its own and stays free. A larger paid kit, **Crewbelt*
 
 [Crewbelt on itch.io](https://sparkwirelab.itch.io/crewbelt)
 
+**Get updates:** click Watch > Custom > Releases on this repo, or follow [Crozier IT Consulting on itch.io](https://sparkwirelab.itch.io/). New bypass cases and incident write-ups are posted there first.
+
 ## About
 
 Written with Claude Code, then reviewed and tested by me. Every rule in Crewbelt came from a real mistake or near miss in a setup I run every day.
