@@ -73,8 +73,9 @@ The wrapper and shell-trick list above is longer in the code and is covered by t
 - It is a seatbelt against an agent's honest mistakes, not a security boundary. It parses shell with a hand-written scanner, and bash has more corners than that. If you need a hard guarantee, run each agent as a user that can only signal its own processes.
 - It only inspects the `Bash` tool.
 - It does not block plain `pkill NAME` or `killall NAME`, which kill every process with that name, other agents' included.
-- Known gaps: scripts the agent writes to a file and runs later, shell functions and aliases; words built at run time (`f=-f; pkill $f x`, `set --`, `xargs` reading arguments from stdin, `cat script.txt | bash`); brace expansions over 64 words are only checked up to the 64th; option letters built from pieces (`pgrep -a$(echo f)`); commands of several hundred kilobytes can outrun the hook's timeout and get through.
+- Known gaps: scripts the agent writes to a file and runs later, shell functions and aliases; words built at run time (`f=-f; pkill $f x`, `set --`, `xargs` reading arguments from stdin, `cat script.txt | bash`); brace expansions over 64 words are only checked up to the 64th; option letters built from pieces (`pgrep -a$(echo f)`); a slow parse of a shorter command can still outrun the hook's timeout and get through.
 - Fails open: if the hook's input is malformed or unreadable, it allows the call and leaves it to Claude Code's normal permissions.
+- It denies Bash commands over 65,536 characters, even harmless ones, and asks the agent to split them.
 - When unsure it blocks: some commands bash would reject as syntax errors are denied too, and so is anything nested too deeply, or too slow, to check.
 - It doesn't coordinate agents or give each its own process namespace. It only stops this one class of command.
 
@@ -110,11 +111,11 @@ python3 -m pip install pytest
 python3 -m pytest
 ```
 
-436 tests pass (checked 20 Dec 2026), including every bypass found in thirteen rounds of review. CI runs Python 3.9 and 3.13 on Linux, macOS and Windows.
+437 tests pass (checked 22 Dec 2026), including every bypass found in thirteen rounds of review. CI runs Python 3.9 and 3.13 on Linux, macOS and Windows.
 
 ## Want more?
 
-This guard is complete on its own and stays free. A larger paid kit, **Crewbelt** (US$9), is for one person running several AI coding agents in parallel. It adds a send gate (nothing reaches another person until you type `send <phrase>`), a private-files guard, a search guard, a merge-that-publishes guard, a HANDOFF.md baton CLI for async notes between agents, CLAUDE.md rule templates with the reason behind each rule, and a review method.
+This guard is complete on its own and stays free. A larger paid kit, **Crewbelt** (US$9), is for one person running several AI coding agents in parallel. It adds a send gate (a recognised work send is held until you type `send <phrase>`; personal sends prompt), a private-files guard, a search guard, a merge-that-publishes guard, a HANDOFF.md baton CLI for async notes between agents, CLAUDE.md rule templates with the reason behind each rule, and a review method.
 
 [Crewbelt on itch.io](https://sparkwirelab.itch.io/crewbelt)
 

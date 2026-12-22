@@ -1132,9 +1132,17 @@ def _forbidden(cmd: str, args: list[str]) -> bool:
     return False
 
 
+# Bound work before entering the scanner. Its recursive deadline cannot interrupt
+# a long scan of a single word. Only the command counts, never event metadata.
+MAX_COMMAND_CHARS = 65536
+OVERSIZED = "oversized Bash command"
+
+
 def violation(tool: str, command: str):
     if tool != "Bash" or not command:
         return None
+    if len(command) > MAX_COMMAND_CHARS:
+        return OVERSIZED
     # Read CRLF text both ways: as bash on Linux does (`EOF\r` does not end a heredoc) and as
     # it would with plain newlines. Either reading that finds a match is enough.
     texts = [command, command.replace("\r\n", "\n")] if "\r" in command else [command]
@@ -1165,9 +1173,11 @@ def main() -> int:
     except Exception:
         return 0
     if kind and not os.environ.get("PROCESS_GUARD_OFF") == "1":
+        hint = (f"Split the command into smaller calls (limit {MAX_COMMAND_CHARS} characters)."
+                if kind == OVERSIZED else HINT)
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": f"process-match-guard: {kind} blocked. {HINT}"}}))
+            "permissionDecisionReason": f"process-match-guard: {kind} blocked. {hint}"}}))
     return 0
 
 

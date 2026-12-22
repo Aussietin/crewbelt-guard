@@ -576,3 +576,9 @@ def _module():
 def test_allowed_without_parser_error(cmd):
     """The hook fails open, so an allow test alone can't tell a clean parse from a crash."""
     assert _module().violation("Bash", cmd) is None
+
+
+def test_oversized_command_denied_before_scanning():
+    out = run(bash("echo " + "x" * 500000 + "; pgrep -f sleep"))
+    assert decision(out) == "deny"
+    assert "Split the command" in out["hookSpecificOutput"]["permissionDecisionReason"]
