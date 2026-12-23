@@ -582,3 +582,33 @@ def test_oversized_command_denied_before_scanning():
     out = run(bash("echo " + "x" * 500000 + "; pgrep -f sleep"))
     assert decision(out) == "deny"
     assert "Split the command" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+# Buyer review 23 Dec 2026: ordinary words that look like wrappers, and brace-built commands.
+ROUND13_ALLOW = [
+    "echo watch 'pkill -f x'", "echo find . -exec pkill -f {} ';'", "echo tmux 'pkill -f x'",
+    "echo parallel 'pkill -f x'", "echo 'watch' 'pgrep -f x'", "git commit -m 'watch' -m 'pkill -f x'",
+    "git commit -m 'tmux' -m 'pkill -f x'", "printf '%s\\n' find 'pkill -f x'",
+    "pgrep -x '{-f,foo}'", "pgrep -x \"{-f,foo}\"", "echo {pkill,-f,x}", "pgrep -x -- --full",
+]
+ROUND13_DENY = [
+    "{sudo,pkill,-f,x}", "{env,pgrep,-f,x}", "sudo {pkill,-f,x}", "{nice,-n,5,pkill,-f,x}",
+    "echo ok; {sudo,pkill,-f,x}", "pgrep {-f,-x} x", "watch 'pkill -f x'", "sudo watch 'pgrep -f x'",
+    "find . -exec pkill -f {} ';'", "timeout 5 find . -exec sh -c 'pkill -f x' {} +",
+    "tmux send-keys 'pkill -f x' C-m", "parallel 'pkill -f {}' ::: a b",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND13_DENY)
+def test_round13_denied(cmd):
+    assert _module().violation("Bash", cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", ROUND13_ALLOW)
+def test_round13_allowed(cmd):
+    assert _module().violation("Bash", cmd) is None, cmd
+
+
+def test_round13_end_to_end():
+    assert decision(run(bash("{sudo,pkill,-f,x}"))) == "deny"
+    assert run(bash("git commit -m 'watch' -m 'pkill -f x'")) is None
