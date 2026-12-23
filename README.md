@@ -111,7 +111,7 @@ python3 -m pip install pytest
 python3 -m pytest
 ```
 
-462 tests pass (checked 23 Dec 2026), including every bypass found in thirteen rounds of review. CI runs Python 3.9 and 3.13 on Linux, macOS and Windows.
+508 tests pass (checked 23 Dec 2026), including every bypass found in thirteen rounds of review. CI runs Python 3.9 and 3.13 on Linux, macOS and Windows.
 
 ## Want more?
 

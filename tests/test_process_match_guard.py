@@ -612,3 +612,36 @@ def test_round13_allowed(cmd):
 def test_round13_end_to_end():
     assert decision(run(bash("{sudo,pkill,-f,x}"))) == "deny"
     assert run(bash("git commit -m 'watch' -m 'pkill -f x'")) is None
+
+
+# Cases from the same buyer review (23 Dec 2026) that the older parser in the paid kit got wrong:
+# comments with an apostrophe, line continuations, shell keywords and redirections in front of the
+# command, find -exec, here-strings, literal mentions of substitutions, option values and `--`.
+REVIEW_DENY = [
+    "pkill -f x # don't do this", "pkill -\\\nf x", "pkill \\\n -f x", "if true; then pkill -f x; fi",
+    "! pgrep -f x", "{ pkill -f x; }", ">out pkill -f x", "pkill -f>log x", "find . -exec pkill -f {} \\;",
+    "bash <<< 'pkill -f x'", "printf 'pkill -f x' | bash", "cat <<EOF\n$(pgrep -f x)\nEOF",
+    "pkill -f x 2>/dev/null", "pkill -f x >/dev/null 2>&1", "echo foo | xargs -n1 bash -c 'pkill -f x'",
+    "pkill -f 'a|b'", "echo ok && /usr/bin/killall -r x", "env -i PATH=/bin sudo -n pkill -f x",
+    "sudo -u '#1000' pkill -f x", "echo x | xargs -0rI {} pkill -f {}",
+]
+REVIEW_ALLOW = [
+    "echo ok # stop; pkill -f x", "pkill -x foo # avoid -f", "pgrep -d '-f' foo", "pgrep -- --full",
+    "pgrep -Ffoo.pid", "killall -uroot foo", "pgrep -u fred foo", "git commit -m 'remove $(pgrep -f x)'",
+    "echo '`pkill -f x`'", "git commit -m 'Use `pgrep -f x` sparingly'", "echo '$(pkill -f x)'",
+    "rg -F '$(pgrep -f x)' docs/", "echo \"before; pkill -f x\"", "ssh host 'echo \"pkill -f x\"'",
+    "xargs echo pkill -f x", "bash -c 'echo \"pkill -f x\"'", "cat <<'TXT'\n$(pgrep -f x)\nTXT",
+    "git commit -m 'docs: pkill -f x\n\npkill -f y'", "pgrep -x 'foo|bar'", "pgrep -x 'foo; pkill -f bar'",
+    "echo 'pkill -f x' | cat", "echo 'killall -r x' >notes", "echo 'pkill -f x' | xargs -I{} echo {}",
+    "git commit -m 'Avoid pkill -f' -m 'Use a PID'", "command -v pkill", "echo 'pkill -f x' # watch",
+]
+
+
+@pytest.mark.parametrize("cmd", REVIEW_DENY)
+def test_review_denied(cmd):
+    assert _module().violation("Bash", cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", REVIEW_ALLOW)
+def test_review_allowed(cmd):
+    assert _module().violation("Bash", cmd) is None, cmd
