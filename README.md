@@ -115,7 +115,7 @@ python3 -m pytest
 
 ## Want more?
 
-This guard is complete on its own and stays free. A larger paid kit, **Crewbelt** (US$9), is for one person running several AI coding agents in parallel. It adds a send gate (a recognised work send is held until you type `send <phrase>`; personal sends prompt), a private-files guard, a search guard, a merge-that-publishes guard, a HANDOFF.md baton CLI for async notes between agents, CLAUDE.md rule templates with the reason behind each rule, and a review method.
+This guard is complete on its own and stays free. A larger paid kit, **Crewbelt** (US$9), is for one person running several AI coding agents in parallel. It adds a send gate (a recognised work send is held until you type a one-time `send <code>` it shows you; personal sends prompt), a private-files guard, a search guard, a merge-that-publishes guard, a HANDOFF.md baton CLI for async notes between agents, CLAUDE.md rule templates with the reason behind each rule, and a review method.
 
 [Crewbelt on itch.io](https://sparkwirelab.itch.io/crewbelt)
 
