@@ -773,7 +773,12 @@ def _wrapped_scripts(toks: list[str]) -> list[str]:
     """Command strings that a wrapper hands to a shell or runs: `watch 'cmd'`,
     `parallel 'cmd {}' ::: a`, `find -exec cmd ';'`, `su -c cmd`, `script -c cmd`, `flock F -c cmd`."""
     out = []
-    for k, t in enumerate(toks):
+    # Only words in command position can be wrappers: the command itself and the wrappers in
+    # front of it. A later word is an argument (`echo watch 'pkill -f x'`, `git commit -m watch`).
+    inner = strip_wrappers(toks)
+    cut = len(toks) - len(inner)
+    scan = toks[:cut + 1] if cut >= 0 and toks[cut:] == inner else toks
+    for k, t in enumerate(scan):
         w = base(t)
         rest = toks[k + 1:]
         if w in ("watch", "parallel"):
@@ -1138,6 +1143,22 @@ MAX_COMMAND_CHARS = 65536
 OVERSIZED = "oversized Bash command"
 
 
+def _expands(tok: str, text: str) -> bool:
+    """False if the word `tok` has braces that bash would leave alone: it occurs in the command
+    only inside quotes (`pgrep -x '{-f,foo}'`). A word that is not found as written (it was
+    built from several quoted parts) is expanded, which errs towards blocking."""
+    if "{" not in tok:
+        return False
+    at = text.find(tok)
+    if at < 0:
+        return True
+    while at >= 0:
+        if text[at - 1:at] not in ("'", '"'):
+            return True
+        at = text.find(tok, at + 1)
+    return False
+
+
 def violation(tool: str, command: str):
     if tool != "Bash" or not command:
         return None
@@ -1146,12 +1167,15 @@ def violation(tool: str, command: str):
     # Read CRLF text both ways: as bash on Linux does (`EOF\r` does not end a heredoc) and as
     # it would with plain newlines. Either reading that finds a match is enough.
     texts = [command, command.replace("\r\n", "\n")] if "\r" in command else [command]
-    for seg in (seg for text in texts for seg in segments(text)):
+    for text, seg in ((text, seg) for text in texts for seg in segments(text)):
         seg = strip_wrappers(seg)
         if not seg:
             continue
         if any("{" in t for t in seg):  # `pgrep {-f,} x` is `pgrep -f x`; `{pgrep,-f,x}` too
-            seg = [w for t in seg for w in (_brace(t) if "{" in t else [t]) if w]
+            seg = [w for t in seg for w in (_brace(t) if _expands(t, text) else [t]) if w]
+            seg = strip_wrappers(seg)  # `{sudo,pkill,-f,x}` expands to a wrapper, then the command
+            if not seg:
+                continue
         cmd = base(seg[0])
         if cmd not in ("pkill", "pgrep", "killall"):
             continue
